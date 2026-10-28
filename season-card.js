@@ -1,0 +1,197 @@
+/*
+ * Season Card (FR)
+ * Carte Home Assistant « mode été / hiver » : un interrupteur (input_boolean) présenté en grand, avec une scène animée
+ * (flocons en hiver, soleil en été), un texte d'explication et des pastilles d'état facultatives.
+ * Style verre, thème clair/sombre automatique, éditeur visuel, textes en français.
+ */
+const CARD_VERSION = "1.0.0";
+
+/* === NUANCE COMMUNE v2 (cartes Johan854) ===
+ * Bloc identique dans toutes les cartes. Options : nuance, nuance_perso, intensite.
+ * nuance "theme" (par défaut) : suit la variable carte-nuance du thème Home Assistant ;
+ * si elle n'existe pas, la carte garde ses couleurs d'origine. Intensité : 0 = neutre, 1 = normal, 2 = très coloré. */
+const GV_NUANCES = [["braise", "Braise (rouge)", "#e0524f"], ["ocean", "Océan (bleu)", "#2f8fd8"], ["lagon", "Lagon (turquoise)", "#1fb5a8"], ["foret", "Forêt (vert)", "#3fae5a"], ["lavande", "Lavande (violet)", "#8a63d8"], ["framboise", "Framboise (rose)", "#e05597"], ["ambre", "Ambre (orange)", "#e8902c"], ["ardoise", "Ardoise (neutre)", "#7d8595"]];
+const GV_DEFAULTS = { nuance: "theme", intensite: 1 };
+const gvAccent = (c) => {
+  const p = c && c.nuance_perso;
+  if (c && c.nuance === "perso") {
+    if (Array.isArray(p) && p.length === 3) return "#" + p.map((v) => Math.max(0, Math.min(255, Math.round(+v || 0))).toString(16).padStart(2, "0")).join("");
+    if (typeof p === "string" && /^#?[0-9a-f]{6}$/i.test(p.trim())) return "#" + p.trim().replace("#", "");
+  }
+  const n = GV_NUANCES.find((x) => x[0] === (c && c.nuance));
+  return n ? n[2] : "var(--carte-nuance)";
+};
+/* Variables posées sur <ha-card> : --g-bg-x (fond dégradé teinté) et --acc-ui-x (couleur d'accent).
+ * Sans nuance (thème sans carte-nuance), elles sont invalides : chaque carte retombe alors sur ses couleurs d'origine. */
+const gvStyle = (c, dark) => {
+  const i = Number(c && c.intensite), ai = Number.isFinite(i) ? Math.max(0, Math.min(2, i)) : 1;
+  const m = (pct, base) => `color-mix(in srgb,var(--acc-ui) ${+(pct * ai).toFixed(1)}%,${base})`;
+  const bg = dark ? `linear-gradient(160deg,${m(5, "#1b1e32")} 0%,${m(11, "#1f1b2c")} 55%,${m(22, "#1c1620")} 100%)`
+    : `linear-gradient(160deg,${m(2, "#f8f9fd")} 0%,${m(5, "#eef1f8")} 55%,${m(11, "#f8f8fa")} 100%)`;
+  return `--acc-ui:${gvAccent(c)};--g-bg-x:${bg};--acc-ui-x:color-mix(in srgb,var(--acc-ui) ${dark ? "80%,#fff" : "82%,#000"})`;
+};
+const GV_FIELDS = [
+  { name: "nuance", selector: { select: { mode: "dropdown", options: [{ value: "theme", label: "Selon le thème (couleurs d'origine)" }, ...GV_NUANCES.map((n) => ({ value: n[0], label: n[1] })), { value: "perso", label: "Personnalisée" }] } } },
+  { name: "nuance_perso", selector: { color_rgb: {} } },
+  { name: "intensite", selector: { number: { min: 0, max: 2, step: 0.1, mode: "slider" } } }];
+const GV_LABELS = { nuance: "Nuance de couleur", nuance_perso: "Couleur personnalisée (nuance « Personnalisée »)", intensite: "Intensité de la nuance" };
+/* === FIN NUANCE COMMUNE === */
+const DEFAULTS = {
+  name: "Saison", theme: "auto", ...GV_DEFAULTS,
+  entity: "", // input_boolean : on = hiver, off = été
+  outdoor_entity: "", // température extérieure, affichée en petit à côté du libellé
+  invert: false, // true : on = été
+  winter_label: "Hiver", summer_label: "Été",
+  winter_text: "Chauffage autorisé, freecooling interdit.", summer_text: "Freecooling autorisé, démarrage automatique du poêle désactivé.",
+  chips: [], show_since: true, snow: true,
+};
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const ST_FR = { heat: "Chauffe", cool: "Froid", off: "Arrêt", auto: "Auto", heat_cool: "Auto", dry: "Déshumid.", fan_only: "Ventilation", idle: "En attente", home: "Présent", not_home: "Absent", open: "Ouvert", closed: "Fermé" };
+const bad = (st) => !st || st.state === "unavailable" || st.state === "unknown";
+
+class SeasonCard extends HTMLElement {
+  static getConfigElement() { return document.createElement("season-card-editor"); }
+  static getStubConfig(hass) {
+    const e = Object.keys((hass && hass.states) || {}).find((k) => k.startsWith("input_boolean.") && /hiver|ete|saison|winter|summer/i.test(k)) || "";
+    return { ...DEFAULTS, entity: e };
+  }
+  constructor() { super(); this.attachShadow({ mode: "open" }); this._sig = ""; }
+
+  setConfig(config) {
+    if (!config || !config.entity) throw new Error("season-card : « entity » (un input_boolean) est obligatoire");
+    this._config = { ...DEFAULTS, ...config };
+    if (!Array.isArray(this._config.chips)) this._config.chips = [];
+    this._sig = "";
+    if (this._hass) this._render();
+  }
+  set hass(hass) {
+    this._hass = hass;
+    if (!this._config) return;
+    const ids = [this._config.entity, this._config.outdoor_entity, ...this._config.chips.map((c) => (typeof c === "string" ? c : c.entity))].filter(Boolean);
+    const sig = ids.map((e) => { const s = hass.states[e]; return s ? s.state + "|" + s.last_changed : "x"; }).join(";") + (this._isDark() ? "d" : "l");
+    if (sig !== this._sig) { this._sig = sig; this._render(); }
+  }
+  getCardSize() { return 3; }
+
+  _isDark() {
+    const t = this._config && this._config.theme;
+    if (t === "dark") return true;
+    if (t === "light") return false;
+    const dm = this._hass && this._hass.themes && this._hass.themes.darkMode;
+    return typeof dm === "boolean" ? dm : !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  }
+  _since(st) {
+    const d = new Date(st.last_changed);
+    if (isNaN(d)) return "";
+    const lang = (this._hass.locale && this._hass.locale.language) || "fr";
+    return new Intl.DateTimeFormat(lang, { day: "numeric", month: "long", year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric" }).format(d);
+  }
+
+  _render() {
+    const c = this._config, h = this._hass;
+    if (!c || !h) return;
+    const st = h.states[c.entity], dark = this._isDark();
+    const unknown = bad(st);
+    const on = !unknown && st.state === "on";
+    const winter = c.invert ? !on : on;
+    const mode = unknown ? "off" : winter ? "winter" : "summer";
+    const label = unknown ? "Indisponible" : winter ? c.winter_label : c.summer_label;
+    const text = unknown ? "L'interrupteur n'est pas disponible." : winter ? c.winter_text : c.summer_text;
+    const chips = c.chips.map((x) => (typeof x === "string" ? { entity: x } : x)).filter((x) => x && x.entity).map((x) => {
+      const s = h.states[x.entity];
+      const nm = x.name || (s && s.attributes.friendly_name) || x.entity;
+      const val = bad(s) ? "—" : s.state === "on" ? "Activé" : s.state === "off" ? "Désactivé" : (ST_FR[s.state] || s.state) + (s.attributes.unit_of_measurement ? " " + s.attributes.unit_of_measurement : "");
+      const act = !bad(s) && s.state === "on";
+      return `<button class="chip ${act ? "act" : ""}" data-more="${esc(x.entity)}"><ha-icon icon="${esc(x.icon || (s && s.attributes.icon) || "mdi:information-outline")}"></ha-icon><span class="cn">${esc(nm)}</span><b>${esc(val)}</b></button>`;
+    }).join("");
+    const os = c.outdoor_entity ? h.states[c.outdoor_entity] : null;
+    const lang = (h.locale && h.locale.language) || "fr";
+    const out = os && !bad(os) && !isNaN(Number(os.state))
+      ? `<small class="out" data-more="${esc(c.outdoor_entity)}"><ha-icon icon="mdi:thermometer"></ha-icon>${esc(new Intl.NumberFormat(lang, { maximumFractionDigits: 1 }).format(Number(os.state)))}${esc(os.attributes.unit_of_measurement || "°C")}</small>` : "";
+    const flakes = c.snow && winter ? Array.from({ length: 14 }, (_, i) => `<i class="fk" style="left:${(i * 37 + 5) % 100}%;animation-duration:${5 + (i % 5)}s;animation-delay:${-(i * 0.9)}s;font-size:${8 + (i % 4) * 3}px">❄</i>`).join("") : "";
+    const sun = mode === "summer" ? `<svg class="sun" viewBox="0 0 100 100" aria-hidden="true"><g class="rays" stroke="var(--se-warm)" stroke-width="4" stroke-linecap="round">${Array.from({ length: 12 }, (_, i) => `<line x1="50" y1="8" x2="50" y2="${i % 2 ? 16 : 20}" transform="rotate(${i * 30} 50 50)"/>`).join("")}</g><circle cx="50" cy="50" r="19" fill="var(--se-warm)"/></svg>` : "";
+
+    this.shadowRoot.innerHTML = `<style>
+      * { box-sizing:border-box; }
+      ha-card.dark { --se-text:#f4f6fb; --se-muted:#a9afc0; --se-bg:var(--g-bg-x,linear-gradient(160deg,#1b1e32 0%,#241a2a 55%,#2d1519 100%)); --se-border:rgba(255,255,255,.14); --se-shadow:0 .6em 2em rgba(0,0,0,.35); --se-glass:rgba(255,255,255,.07); --se-glass-b:rgba(255,255,255,.13); --se-cold:#7cc4ff; --se-warm:#ffb347; --se-ok:#6fd49a; --se-track:rgba(255,255,255,.14); }
+      ha-card.light { --se-text:#1c2030; --se-muted:#5d6477; --se-bg:var(--g-bg-x,linear-gradient(160deg,#f8f9fd 0%,#eef1f8 55%,#f8eff0 100%)); --se-border:rgba(20,24,40,.12); --se-shadow:0 .4em 1.4em rgba(20,24,40,.12); --se-glass:rgba(255,255,255,.7); --se-glass-b:rgba(20,24,40,.1); --se-cold:#1b78c9; --se-warm:#e08a14; --se-ok:#2e9d4a; --se-track:rgba(20,24,40,.14); }
+      ha-card { display:flex; flex-direction:column; gap:12px; padding:16px; color:var(--se-text); border-radius:24px; border:1px solid var(--se-border); background:var(--se-bg); box-shadow:var(--se-shadow); overflow:hidden; }
+      button { font:inherit; color:inherit; cursor:pointer; border:0; background:none; padding:0; text-align:left; -webkit-tap-highlight-color:transparent; }
+      ha-icon { --mdc-icon-size:1.2em; flex:none; }
+      .scene { position:relative; overflow:hidden; display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px 16px; border-radius:20px; min-height:5.6em; background:var(--se-glass); border:1px solid var(--se-glass-b); -webkit-backdrop-filter:blur(18px) saturate(140%); backdrop-filter:blur(18px) saturate(140%); }
+      .scene.winter { box-shadow:inset 0 0 3em color-mix(in srgb, var(--se-cold) 22%, transparent); } .scene.summer { box-shadow:inset 0 0 3em color-mix(in srgb, var(--se-warm) 24%, transparent); }
+      .txt { position:relative; z-index:1; display:flex; flex-direction:column; gap:.25em; min-width:0; }
+      .t1 { font-size:.75em; letter-spacing:.08em; text-transform:uppercase; color:var(--se-muted); } .t2 { font-size:1.6em; font-weight:750; line-height:1.1; }
+      .out { display:inline-flex; align-items:center; gap:.15em; margin-left:.7em; font-size:.5em; font-weight:600; color:var(--se-muted); vertical-align:middle; cursor:pointer; } .out ha-icon { --mdc-icon-size:1.1em; }
+      .winter .t2 { color:var(--se-cold); } .summer .t2 { color:var(--se-warm); }
+      .t3 { font-size:.8em; color:var(--se-muted); max-width:19em; } .t4 { font-size:.72em; color:var(--se-muted); opacity:.85; }
+      .fk { position:absolute; top:-1.2em; color:var(--se-cold); opacity:.7; font-style:normal; animation:se-fall linear infinite; pointer-events:none; }
+      @keyframes se-fall { to { transform:translateY(9em) rotate(180deg); opacity:.1; } }
+      .sun { position:absolute; right:6.3em; top:50%; width:5em; height:5em; margin-top:-2.5em; opacity:.9; filter:drop-shadow(0 0 .6em var(--se-warm)); } .rays { transform-origin:50px 50px; animation:se-spin 24s linear infinite; }
+      @keyframes se-spin { to { transform:rotate(360deg); } }
+      .sw { position:relative; z-index:1; flex:none; width:4.6em; height:2.5em; border-radius:2em; background:var(--se-track); border:1px solid var(--se-glass-b); transition:background .3s; }
+      .sw.winter { background:color-mix(in srgb, var(--se-cold) 40%, var(--se-track)); } .sw.summer { background:color-mix(in srgb, var(--se-warm) 45%, var(--se-track)); }
+      .sw u { position:absolute; top:.2em; left:.2em; width:2.05em; height:2.05em; border-radius:50%; background:var(--se-text); display:grid; place-items:center; text-decoration:none; transition:transform .3s; color:var(--se-bg-solid,#1b1e32); }
+      ha-card.light .sw u { color:#fff; } ha-card.dark .sw u { color:#1b1e32; }
+      .sw.right u { transform:translateX(2.1em); }
+      .chips { display:flex; flex-wrap:wrap; gap:.5em; }
+      .chip { display:flex; align-items:center; gap:.45em; padding:.45em .8em; border-radius:2em; font-size:.8em; background:var(--se-glass); border:1px solid var(--se-glass-b); color:var(--se-muted); }
+      .chip b { color:var(--se-text); } .chip.act { border-color:var(--se-ok); } .chip.act ha-icon { color:var(--se-ok); }
+      @media (prefers-reduced-motion: reduce) { .fk, .rays { animation:none; } .sw u { transition:none; } }
+    </style>
+    <ha-card class="${dark ? "dark" : "light"}" style="${gvStyle(c, dark)}">
+      <div class="scene ${mode}">${flakes}${sun}
+        <div class="txt"><span class="t1">${esc(c.name)}</span><span class="t2">${esc(label)}${out}</span><span class="t3">${esc(text)}</span>${c.show_since && !unknown ? `<span class="t4">Depuis le ${esc(this._since(st))}</span>` : ""}</div>
+        ${unknown ? "" : `<button class="sw ${mode} ${on ? "right" : ""}" data-toggle aria-label="Changer de saison" aria-pressed="${on}"><u><ha-icon icon="${winter ? "mdi:snowflake" : "mdi:white-balance-sunny"}"></ha-icon></u></button>`}
+      </div>
+      ${chips ? `<div class="chips">${chips}</div>` : ""}
+    </ha-card>`;
+    const r = this.shadowRoot;
+    const tg = r.querySelector("[data-toggle]");
+    if (tg) tg.addEventListener("click", () => h.callService("homeassistant", "toggle", { entity_id: c.entity }));
+    r.querySelectorAll("[data-more]").forEach((el) => el.addEventListener("click", () => this.dispatchEvent(new CustomEvent("hass-more-info", { bubbles: true, composed: true, detail: { entityId: el.dataset.more } }))));
+  }
+}
+
+/* ---------- Éditeur visuel ---------- */
+const LABELS = { ...GV_LABELS, name: "Titre", entity: "Interrupteur (input_boolean)", invert: "Inverser (activé = été)", winter_label: "Libellé hiver", summer_label: "Libellé été",
+  outdoor_entity: "Température extérieure (facultatif)", winter_text: "Texte en mode hiver", summer_text: "Texte en mode été", show_since: "Afficher « Depuis le… »", snow: "Flocons animés", theme: "Thème" };
+class SeasonCardEditor extends HTMLElement {
+  setConfig(config) {
+    const chips = (config.chips || []).map((c) => (typeof c === "string" ? c : c.entity));
+    this._config = { ...DEFAULTS, ...config };
+    this._chips = (config.chips || []).filter((c) => c && typeof c === "object");
+    if (!this._form) this._build(); else this._form.data = { ...this._config, chips };
+  }
+  set hass(h) { this._hass = h; if (this._form) this._form.hass = h; }
+  _build() {
+    const el = document.createElement("ha-form");
+    el.hass = this._hass;
+    el.data = { ...this._config, chips: (this._config.chips || []).map((c) => (typeof c === "string" ? c : c.entity)) };
+    el.computeLabel = (s) => LABELS[s.name] || (s.name === "chips" ? "Pastilles d'état (freecooling, poêle…)" : s.name);
+    el.schema = [
+      { name: "entity", required: true, selector: { entity: { domain: "input_boolean" } } },
+      { type: "grid", name: "", schema: [{ name: "name", selector: { text: {} } }, { name: "theme", selector: { select: { mode: "dropdown", options: [{ value: "auto", label: "Automatique" }, { value: "light", label: "Clair" }, { value: "dark", label: "Sombre" }] } } }] },
+      { type: "grid", name: "", schema: [{ name: "winter_label", selector: { text: {} } }, { name: "summer_label", selector: { text: {} } }] },
+      { name: "outdoor_entity", selector: { entity: { domain: "sensor", device_class: "temperature" } } },
+      { name: "winter_text", selector: { text: {} } }, { name: "summer_text", selector: { text: {} } },
+      { name: "chips", selector: { entity: { multiple: true } } },
+      { type: "grid", name: "", schema: [{ name: "invert", selector: { boolean: {} } }, { name: "show_since", selector: { boolean: {} } }, { name: "snow", selector: { boolean: {} } }] },
+      { type: "expandable", name: "", title: "Nuance de couleur", schema: GV_FIELDS },
+    ];
+    el.addEventListener("value-changed", (ev) => {
+      ev.stopPropagation();
+      const cfg = { ...ev.detail.value };
+      cfg.chips = (cfg.chips || []).map((id) => (this._chips || []).find((c) => c.entity === id) || id);
+      this._config = cfg;
+      this.dispatchEvent(new CustomEvent("config-changed", { detail: { config: cfg }, bubbles: true, composed: true }));
+    });
+    this._form = el; this.appendChild(el);
+  }
+}
+
+customElements.define("season-card", SeasonCard);
+customElements.define("season-card-editor", SeasonCardEditor);
+window.customCards = window.customCards || [];
+window.customCards.push({ type: "season-card", name: "Season Card (FR)", description: "Mode été / hiver : interrupteur en grand, scène animée (flocons / soleil), texte et pastilles d'état.", preview: true });
+console.info(`%c SEASON-CARD %c v${CARD_VERSION} `, "color:#fff;background:#2f8fd8;font-weight:700;border-radius:3px 0 0 3px;padding:2px 4px", "color:#2f8fd8;background:#fff;font-weight:700;border-radius:0 3px 3px 0;padding:2px 4px");
