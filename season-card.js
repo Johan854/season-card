@@ -4,7 +4,7 @@
  * (flocons en hiver, soleil en été), un texte d'explication et des pastilles d'état facultatives.
  * Style verre, thème clair/sombre automatique, éditeur visuel, textes en français.
  */
-const CARD_VERSION = "1.0.0";
+const CARD_VERSION = "1.1.0";
 
 /* === NUANCE COMMUNE v2 (cartes Johan854) ===
  * Bloc identique dans toutes les cartes. Options : nuance, nuance_perso, intensite.
@@ -44,7 +44,10 @@ const DEFAULTS = {
   winter_label: "Hiver", summer_label: "Été",
   winter_text: "Chauffage autorisé, freecooling interdit.", summer_text: "Freecooling autorisé, démarrage automatique du poêle désactivé.",
   chips: [], show_since: true, snow: true,
+  pdf_url: "", // ex. /local/pdf/mode-ete-hiver.pdf : ajoute un bouton « Guide »
+  pdf_label: "Guide", pdf_mode: "auto", // auto : fenêtre sur ordinateur/tablette Android, onglet sur iPhone/iPad
 };
+const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const ST_FR = { heat: "Chauffe", cool: "Froid", off: "Arrêt", auto: "Auto", heat_cool: "Auto", dry: "Déshumid.", fan_only: "Ventilation", idle: "En attente", home: "Présent", not_home: "Absent", open: "Ouvert", closed: "Fermé" };
 const bad = (st) => !st || st.state === "unavailable" || st.state === "unknown";
@@ -103,7 +106,7 @@ class SeasonCard extends HTMLElement {
       const val = bad(s) ? "—" : s.state === "on" ? "Activé" : s.state === "off" ? "Désactivé" : (ST_FR[s.state] || s.state) + (s.attributes.unit_of_measurement ? " " + s.attributes.unit_of_measurement : "");
       const act = !bad(s) && s.state === "on";
       return `<button class="chip ${act ? "act" : ""}" data-more="${esc(x.entity)}"><ha-icon icon="${esc(x.icon || (s && s.attributes.icon) || "mdi:information-outline")}"></ha-icon><span class="cn">${esc(nm)}</span><b>${esc(val)}</b></button>`;
-    }).join("");
+    }).join("") + (c.pdf_url ? `<button class="chip pdf" data-pdf aria-label="Ouvrir le guide PDF"><ha-icon icon="mdi:file-pdf-box"></ha-icon><b>${esc(c.pdf_label || "Guide")}</b></button>` : "");
     const os = c.outdoor_entity ? h.states[c.outdoor_entity] : null;
     const lang = (h.locale && h.locale.language) || "fr";
     const out = os && !bad(os) && !isNaN(Number(os.state))
@@ -136,6 +139,7 @@ class SeasonCard extends HTMLElement {
       .sw.right u { transform:translateX(2.1em); }
       .chips { display:flex; flex-wrap:wrap; gap:.5em; }
       .chip { display:flex; align-items:center; gap:.45em; padding:.45em .8em; border-radius:2em; font-size:.8em; background:var(--se-glass); border:1px solid var(--se-glass-b); color:var(--se-muted); }
+      .chip.pdf { margin-left:auto; } .chip.pdf ha-icon { color:var(--se-warm); } .winter ~ .chips .chip.pdf ha-icon { color:var(--se-cold); }
       .chip b { color:var(--se-text); } .chip.act { border-color:var(--se-ok); } .chip.act ha-icon { color:var(--se-ok); }
       @media (prefers-reduced-motion: reduce) { .fk, .rays { animation:none; } .sw u { transition:none; } }
     </style>
@@ -149,13 +153,57 @@ class SeasonCard extends HTMLElement {
     const r = this.shadowRoot;
     const tg = r.querySelector("[data-toggle]");
     if (tg) tg.addEventListener("click", () => h.callService("homeassistant", "toggle", { entity_id: c.entity }));
+    const pb = r.querySelector("[data-pdf]");
+    if (pb) pb.addEventListener("click", () => this._openPdf());
     r.querySelectorAll("[data-more]").forEach((el) => el.addEventListener("click", () => this.dispatchEvent(new CustomEvent("hass-more-info", { bubbles: true, composed: true, detail: { entityId: el.dataset.more } }))));
   }
+
+  /* Guide PDF : fenêtre par-dessus le tableau de bord (attachée à <body> pour passer au-dessus de tout
+   * et ne pas être recréée à chaque changement d'état), ou nouvel onglet sur iPhone/iPad. */
+  _openPdf() {
+    const c = this._config, url = c.pdf_url;
+    if (!url) return;
+    const tab = c.pdf_mode === "tab" || (c.pdf_mode !== "popup" && isIOS());
+    if (tab) { window.open(url, "_blank", "noopener"); return; }
+    this._closePdf();
+    const dark = this._isDark();
+    const ov = document.createElement("div");
+    ov.className = "season-card-pdf";
+    const fg = dark ? "#f4f6fb" : "#1c2030", panel = dark ? "rgba(27,30,50,.92)" : "rgba(248,249,253,.94)", bd = dark ? "rgba(255,255,255,.14)" : "rgba(20,24,40,.12)";
+    ov.innerHTML = `<style>
+      .season-card-pdf { position:fixed; inset:0; z-index:9999; display:flex; align-items:center; justify-content:center; padding:2vh 2vw; background:rgba(0,0,0,.45); -webkit-backdrop-filter:blur(6px); backdrop-filter:blur(6px); font-family:var(--paper-font-body1_-_font-family, Roboto, sans-serif); animation:scp-in .2s ease-out; }
+      .season-card-pdf .box { display:flex; flex-direction:column; width:min(1000px,100%); height:100%; border-radius:20px; overflow:hidden; background:${panel}; border:1px solid ${bd}; box-shadow:0 1em 3em rgba(0,0,0,.4); color:${fg}; }
+      .season-card-pdf .bar { display:flex; align-items:center; gap:.6em; padding:.6em .8em .6em 1.1em; font-weight:650; }
+      .season-card-pdf .bar span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .season-card-pdf a, .season-card-pdf button { display:inline-flex; align-items:center; gap:.3em; font:inherit; font-size:.85em; color:inherit; text-decoration:none; cursor:pointer; padding:.45em .8em; border-radius:2em; border:1px solid ${bd}; background:transparent; }
+      .season-card-pdf iframe { flex:1; width:100%; border:0; background:#fff; }
+      @keyframes scp-in { from { opacity:0; } }
+    </style>
+    <div class="box" role="dialog" aria-modal="true" aria-label="${esc(c.pdf_label || "Guide")}">
+      <div class="bar"><span>${esc(c.pdf_label || "Guide")}</span>
+        <a href="${esc(url)}" target="_blank" rel="noopener"><ha-icon icon="mdi:open-in-new" style="--mdc-icon-size:1.1em"></ha-icon>Onglet</a>
+        <button data-close aria-label="Fermer"><ha-icon icon="mdi:close" style="--mdc-icon-size:1.1em"></ha-icon>Fermer</button></div>
+      <iframe src="${esc(url)}" title="${esc(c.pdf_label || "Guide")}"></iframe>
+    </div>`;
+    const close = () => this._closePdf();
+    ov.addEventListener("click", (e) => { if (e.target === ov) close(); });
+    ov.querySelector("[data-close]").addEventListener("click", close);
+    this._pdfKey = (e) => { if (e.key === "Escape") close(); };
+    document.addEventListener("keydown", this._pdfKey);
+    document.body.appendChild(ov);
+    this._pdfEl = ov;
+  }
+  _closePdf() {
+    if (this._pdfEl) { this._pdfEl.remove(); this._pdfEl = null; }
+    if (this._pdfKey) { document.removeEventListener("keydown", this._pdfKey); this._pdfKey = null; }
+  }
+  disconnectedCallback() { this._closePdf(); }
 }
 
 /* ---------- Éditeur visuel ---------- */
 const LABELS = { ...GV_LABELS, name: "Titre", entity: "Interrupteur (input_boolean)", invert: "Inverser (activé = été)", winter_label: "Libellé hiver", summer_label: "Libellé été",
-  outdoor_entity: "Température extérieure (facultatif)", winter_text: "Texte en mode hiver", summer_text: "Texte en mode été", show_since: "Afficher « Depuis le… »", snow: "Flocons animés", theme: "Thème" };
+  outdoor_entity: "Température extérieure (facultatif)", winter_text: "Texte en mode hiver", summer_text: "Texte en mode été", show_since: "Afficher « Depuis le… »", snow: "Flocons animés", theme: "Thème",
+  pdf_url: "Guide PDF (ex. /local/pdf/mode-ete-hiver.pdf)", pdf_label: "Texte du bouton PDF", pdf_mode: "Ouverture du PDF" };
 class SeasonCardEditor extends HTMLElement {
   setConfig(config) {
     const chips = (config.chips || []).map((c) => (typeof c === "string" ? c : c.entity));
@@ -176,6 +224,8 @@ class SeasonCardEditor extends HTMLElement {
       { name: "outdoor_entity", selector: { entity: { domain: "sensor", device_class: "temperature" } } },
       { name: "winter_text", selector: { text: {} } }, { name: "summer_text", selector: { text: {} } },
       { name: "chips", selector: { entity: { multiple: true } } },
+      { name: "pdf_url", selector: { text: {} } },
+      { type: "grid", name: "", schema: [{ name: "pdf_label", selector: { text: {} } }, { name: "pdf_mode", selector: { select: { mode: "dropdown", options: [{ value: "auto", label: "Automatique (onglet sur iPhone)" }, { value: "popup", label: "Fenêtre sur le tableau de bord" }, { value: "tab", label: "Nouvel onglet" }] } } }] },
       { type: "grid", name: "", schema: [{ name: "invert", selector: { boolean: {} } }, { name: "show_since", selector: { boolean: {} } }, { name: "snow", selector: { boolean: {} } }] },
       { type: "expandable", name: "", title: "Nuance de couleur", schema: GV_FIELDS },
     ];

@@ -18,7 +18,13 @@ chips:
     name: Freecooling
   - entity: climate.poele
     name: Poêle
+pdf_url: /local/pdf/mode-ete-hiver.pdf
+pdf_label: Guide
 ```
+
+## Guide PDF
+Avec `pdf_url`, un bouton **Guide** apparaît à droite des pastilles. Range le fichier dans `/config/www/pdf/` : il est alors accessible par `/local/pdf/nom-du-fichier.pdf`.
+Sur ordinateur et tablette Android, le PDF s'ouvre dans une fenêtre par-dessus le tableau de bord (croix ou touche Échap pour fermer, bouton « Onglet » pour l'ouvrir à part). Sur iPhone et iPad, il s'ouvre dans un nouvel onglet, car Safari affiche mal les PDF intégrés. `pdf_mode` force l'un ou l'autre.
 
 ## Options
 | Option | Défaut | Description |
@@ -33,5 +39,8 @@ chips:
 | `show_since` | `true` | « Depuis le… » |
 | `snow` | `true` | Flocons animés en hiver |
 | `theme` | `auto` | `auto`, `light`, `dark` |
+| `pdf_url` | | Adresse d'un PDF (ex. `/local/pdf/mode-ete-hiver.pdf`) : ajoute un bouton |
+| `pdf_label` | `Guide` | Texte du bouton PDF |
+| `pdf_mode` | `auto` | `auto` (onglet sur iPhone/iPad, fenêtre ailleurs), `popup`, `tab` |
 
 Le bloc « Nuance de couleur » est identique à celui des autres cartes. La carte ne fait que basculer l'interrupteur : tes automatisations restent gérées par Home Assistant.
