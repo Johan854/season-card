@@ -44,3 +44,21 @@ Sur ordinateur et tablette Android, le PDF s'ouvre dans une fenêtre par-dessus 
 | `pdf_mode` | `auto` | `auto` (onglet sur iPhone/iPad, fenêtre ailleurs), `popup`, `tab` |
 
 Le bloc « Nuance de couleur » est identique à celui des autres cartes. La carte ne fait que basculer l'interrupteur : tes automatisations restent gérées par Home Assistant.
+
+
+## Bouton « À domicile / Absent » (v1.2.0)
+
+Option `presence_entity` : un `input_boolean` (activé = absent), par exemple
+`input_boolean.chauffage_absence` du package `chauffage_gainable_poele.yaml` (v1.12).
+Un bouton s'affiche sous la scène : **À domicile** / **Absent**, avec une
+confirmation avant chaque bascule.
+
+```yaml
+presence_entity: input_boolean.chauffage_absence
+home_label: À domicile
+away_label: Absent
+away_confirm: Le poêle s'arrête, le gainable passe en réduit et R2D2 lance le ménage.
+home_confirm: Le poêle redémarre et le gainable revient à la consigne de jour.
+```
+
+![Bouton absence](apercu-absence.png)
