@@ -62,3 +62,11 @@ home_confirm: Le poêle redémarre et le gainable revient à la consigne de jour
 ```
 
 ![Bouton absence](apercu-absence.png)
+
+## Bouton « Sommeil de jour » (v1.3.0)
+```yaml
+sleep_entity: input_boolean.chauffage_sommeil_jour   # interrupteur, sans confirmation
+sleep_label: Sommeil de jour
+sleep_on_text: "Lun-ven 9h–15h30 : poêle bloqué, gainable en réduit s'il force"
+sleep_off_text: "Désactivé : le poêle peut repartir à toute heure"
+```

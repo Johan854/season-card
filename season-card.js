@@ -5,7 +5,7 @@
  * Bouton facultatif « À domicile / Absent » (input_boolean, on = absent) avec confirmation.
  * Style verre, thème clair/sombre automatique, éditeur visuel, textes en français.
  */
-const CARD_VERSION = "1.2.0";
+const CARD_VERSION = "1.3.0";
 
 /* === NUANCE COMMUNE v2 (cartes Johan854) ===
  * Bloc identique dans toutes les cartes. Options : nuance, nuance_perso, intensite.
@@ -51,6 +51,10 @@ const DEFAULTS = {
   home_label: "À domicile", away_label: "Absent",
   away_confirm: "Le poêle s'arrête, le gainable passe en réduit (consigne et ventilation de nuit) et R2D2 lance le ménage.",
   home_confirm: "Le poêle redémarre (mode hiver) et le gainable revient à la consigne de jour.",
+  sleep_entity: "", // input_boolean : réduit en journée / sommeil de jour (ex. input_boolean.chauffage_sommeil_jour)
+  sleep_label: "Sommeil de jour",
+  sleep_on_text: "Lun-ven 9h–15h30 : poêle bloqué, gainable en réduit s'il force",
+  sleep_off_text: "Désactivé : le poêle peut repartir à toute heure",
 };
 const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -75,7 +79,7 @@ class SeasonCard extends HTMLElement {
   set hass(hass) {
     this._hass = hass;
     if (!this._config) return;
-    const ids = [this._config.entity, this._config.outdoor_entity, this._config.presence_entity, ...this._config.chips.map((c) => (typeof c === "string" ? c : c.entity))].filter(Boolean);
+    const ids = [this._config.entity, this._config.outdoor_entity, this._config.presence_entity, this._config.sleep_entity, ...this._config.chips.map((c) => (typeof c === "string" ? c : c.entity))].filter(Boolean);
     const sig = ids.map((e) => { const s = hass.states[e]; return s ? s.state + "|" + s.last_changed : "x"; }).join(";") + (this._isDark() ? "d" : "l");
     if (sig !== this._sig) { this._sig = sig; this._render(); }
   }
@@ -151,6 +155,13 @@ class SeasonCard extends HTMLElement {
       .pres .pt { display:flex; flex-direction:column; flex:1; min-width:0; } .pres .pt b { font-size:1.05em; } .pres .pt small { font-size:.75em; color:var(--se-muted); }
       .pres .pa { font-size:.8em; font-weight:650; padding:.4em .9em; border-radius:2em; border:1px solid var(--se-glass-b); white-space:nowrap; }
       .pres.away { border-color:color-mix(in srgb, var(--se-warm) 55%, transparent); box-shadow:inset 0 0 2em color-mix(in srgb, var(--se-warm) 14%, transparent); }
+      .pres.sleep { margin-top:-.2em; cursor:pointer; text-align:left; font:inherit; color:inherit; }
+      .pres.sleep .pi { background:color-mix(in srgb, var(--se-muted) 18%, transparent); color:var(--se-muted); }
+      .pres.sleep.on { border-color:color-mix(in srgb, #8f9cff 55%, transparent); box-shadow:inset 0 0 2em color-mix(in srgb, #8f9cff 14%, transparent); }
+      .pres.sleep.on .pi { background:color-mix(in srgb, #8f9cff 24%, transparent); color:#8f9cff; }
+      .sw2 { position:relative; flex:none; width:2.6em; height:1.5em; border-radius:1em; background:var(--se-glass-b); transition:background .25s; }
+      .sw2 i { position:absolute; top:.15em; left:.15em; width:1.2em; height:1.2em; border-radius:50%; background:#fff; box-shadow:0 1px 3px rgba(0,0,0,.3); transition:transform .25s; }
+      .sw2.on { background:#8f9cff; } .sw2.on i { transform:translateX(1.1em); }
       .pres.away .pi { background:color-mix(in srgb, var(--se-warm) 22%, transparent); color:var(--se-warm); }
       @media (prefers-reduced-motion: reduce) { .fk, .rays { animation:none; } .sw u { transition:none; } }
     </style>
@@ -160,6 +171,7 @@ class SeasonCard extends HTMLElement {
         ${unknown ? "" : `<button class="sw ${mode} ${on ? "right" : ""}" data-toggle aria-label="Changer de saison" aria-pressed="${on}"><u><ha-icon icon="${winter ? "mdi:snowflake" : "mdi:white-balance-sunny"}"></ha-icon></u></button>`}
       </div>
       ${this._presenceHtml()}
+      ${this._sleepHtml()}
       ${chips ? `<div class="chips">${chips}</div>` : ""}
     </ha-card>`;
     const r = this.shadowRoot;
@@ -167,6 +179,8 @@ class SeasonCard extends HTMLElement {
     if (tg) tg.addEventListener("click", () => h.callService("homeassistant", "toggle", { entity_id: c.entity }));
     const pr = r.querySelector("[data-presence]");
     if (pr) pr.addEventListener("click", () => this._confirmPresence());
+    const sl = r.querySelector("[data-sleep]");
+    if (sl) sl.addEventListener("click", () => h.callService("input_boolean", "toggle", { entity_id: c.sleep_entity }));
     const pb = r.querySelector("[data-pdf]");
     if (pb) pb.addEventListener("click", () => this._openPdf());
     r.querySelectorAll("[data-more]").forEach((el) => el.addEventListener("click", () => this.dispatchEvent(new CustomEvent("hass-more-info", { bubbles: true, composed: true, detail: { entityId: el.dataset.more } }))));
@@ -184,6 +198,18 @@ class SeasonCard extends HTMLElement {
       <span class="pi"><ha-icon icon="${away ? "mdi:home-export-outline" : "mdi:home-heart"}"></ha-icon></span>
       <span class="pt"><b>${esc(away ? c.away_label : c.home_label)}</b><small>${away ? `Chauffage réduit depuis le ${esc(since)}` : "Chauffage normal"}</small></span>
       <span class="pa">${away ? "Je rentre" : "Je pars"}</span></button>`;
+  }
+  /* Bouton « Sommeil de jour » (réduit en journée) : bascule directe, sans confirmation. */
+  _sleepHtml() {
+    const c = this._config, h = this._hass;
+    if (!c.sleep_entity) return "";
+    const s = h.states[c.sleep_entity];
+    if (bad(s)) return `<div class="pres"><span class="pi"><ha-icon icon="mdi:sleep-off"></ha-icon></span><span class="pt"><b>${esc(c.sleep_label)} indisponible</b><small>${esc(c.sleep_entity)}</small></span></div>`;
+    const on = s.state === "on";
+    return `<button class="pres sleep ${on ? "on" : ""}" data-sleep aria-pressed="${on}" aria-label="${on ? "Désactiver" : "Activer"} ${esc(c.sleep_label)}">
+      <span class="pi"><ha-icon icon="${on ? "mdi:sleep" : "mdi:sleep-off"}"></ha-icon></span>
+      <span class="pt"><b>${esc(c.sleep_label)}</b><small>${esc(on ? c.sleep_on_text : c.sleep_off_text)}</small></span>
+      <span class="sw2 ${on ? "on" : ""}"><i></i></span></button>`;
   }
   _confirmPresence() {
     const c = this._config, h = this._hass, s = h.states[c.presence_entity];
@@ -275,7 +301,8 @@ const LABELS = { ...GV_LABELS, name: "Titre", entity: "Interrupteur (input_boole
   outdoor_entity: "Température extérieure (facultatif)", winter_text: "Texte en mode hiver", summer_text: "Texte en mode été", show_since: "Afficher « Depuis le… »", snow: "Flocons animés", theme: "Thème",
   pdf_url: "Guide PDF (ex. /local/pdf/mode-ete-hiver.pdf)", pdf_label: "Texte du bouton PDF", pdf_mode: "Ouverture du PDF",
   presence_entity: "Bouton absence (input_boolean, activé = absent)", home_label: "Libellé à domicile", away_label: "Libellé absent",
-  away_confirm: "Message de confirmation au départ", home_confirm: "Message de confirmation au retour" };
+  away_confirm: "Message de confirmation au départ", home_confirm: "Message de confirmation au retour",
+  sleep_entity: "Bouton sommeil de jour / réduit en journée (input_boolean)", sleep_label: "Libellé", sleep_on_text: "Texte quand activé", sleep_off_text: "Texte quand désactivé" };
 class SeasonCardEditor extends HTMLElement {
   setConfig(config) {
     const chips = (config.chips || []).map((c) => (typeof c === "string" ? c : c.entity));
@@ -304,6 +331,11 @@ class SeasonCardEditor extends HTMLElement {
         { type: "grid", name: "", schema: [{ name: "home_label", selector: { text: {} } }, { name: "away_label", selector: { text: {} } }] },
         { name: "away_confirm", selector: { text: { multiline: true } } },
         { name: "home_confirm", selector: { text: { multiline: true } } }] },
+      { type: "expandable", name: "", title: "Bouton sommeil de jour (réduit en journée)", schema: [
+        { name: "sleep_entity", selector: { entity: { domain: "input_boolean" } } },
+        { name: "sleep_label", selector: { text: {} } },
+        { name: "sleep_on_text", selector: { text: {} } },
+        { name: "sleep_off_text", selector: { text: {} } }] },
       { type: "expandable", name: "", title: "Nuance de couleur", schema: GV_FIELDS },
     ];
     el.addEventListener("value-changed", (ev) => {
